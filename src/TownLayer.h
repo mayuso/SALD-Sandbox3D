@@ -1,5 +1,6 @@
 #pragma once
 #include "sald.h"
+#include "Sald/Scene/Scene.h"
 
 #include "BuildingCollision.h"
 #include "Terrain.h"
@@ -12,36 +13,30 @@
 class TownLayer : public Sald::Layer
 {
 public:
-    // Loads Models/<name>.obj, .spawn, .collision and .terrain
+    // Loads Models/<name>.obj, .spawn, .collision and .terrain (under the asset root)
     explicit TownLayer(const std::string &name);
 
     void OnUpdate(Sald::Timestep timestep) override;
+    void OnRender() override;
     void OnEvent(Sald::Event &event) override;
 
 private:
     bool OnKeyPressed(Sald::KeyPressedEvent &event);
     void SetCursorCaptured(bool captured);
     void LoadSpawn(const std::string &path);
-    glm::mat4 CalculateShadowTransform();
-    void ShadowPass(const glm::mat4 &lightTransform);
-    void RenderPass(const glm::mat4 &lightTransform);
-    void UpdateProjection();
+    glm::mat4 CalculateShadowTransform(const glm::vec3 &player) const;
 
-    Sald::Camera m_Camera;
-    Sald::Model m_Town;
     BuildingCollision m_Buildings;
     Terrain m_Terrain;
-    Sald::Material m_Material;
-    Sald::DirectionalLight m_Sun;
     glm::vec3 m_SunDirection;
+
+    // Its components own the town model
+    Sald::Scene m_Scene;
+    Sald::Entity m_CameraEntity;
 
     // Walkable area: half extents of the generated ground plane around the origin
     glm::vec2 m_HalfExtents = {0.0f, 0.0f};
     glm::vec3 m_Spawn = {0.0f, 0.0f, 0.0f};
 
     bool m_CursorCaptured = false;
-    bool m_ShadersValidated = false;
-
-    glm::mat4 m_Projection = glm::mat4(1.0f);
-    int m_ViewportWidth = 0, m_ViewportHeight = 0;
 };

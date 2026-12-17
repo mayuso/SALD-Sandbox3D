@@ -29,11 +29,11 @@ cmake --build . --parallel
 ./sald-sandbox3d
 ```
 
-The build copies `Shaders/`, `Textures/` and `Models/` next to the executable, which loads them from its working directory. With a multi-config generator (Visual Studio) the executable is in `Debug/` instead, so run it from `build/Debug`.
+The build copies `Textures/` and `Models/` next to the executable (shaders are built into the SALD library), which loads them from its own folder, whatever the working directory. With a multi-config generator (Visual Studio) the executable is in `Debug/`. `--assets <dir>` loads them from another folder, e.g. `--assets ../src`. In a Debug build, F5 reloads the textures and models whose files changed.
 
 ### Release Build
 
-To create a standalone `release` folder containing the optimized executable and all necessary assets (Textures, Shaders, Models):
+To create a standalone `release` folder containing the optimized executable and all necessary assets (Textures, Models):
 
 ```bash
 mkdir build
@@ -65,11 +65,11 @@ When `Models/town.obj` exists the app starts in walking mode in that town; other
 
 The included town is a bundled example asset: an L-shaped building, an annex, a road and two paths on rolling hills. Buildings are solid (you slide along their walls) and you walk up and down the ground.
 
-The town is a set of files in `src/Models/` and `src/Textures/`; to use your own, replace them (keeping the names) with:
+The town is a set of files in `src/Models/`; to use your own, replace them (keeping the names) with:
 
 | File | Contents |
 | --- | --- |
-| `town.obj` + `town.mtl` | The model, in metres, Y up, centred on the origin; textures are loaded from `Textures/` |
+| `town.obj` + `town.mtl` | The model, in metres, Y up, centred on the origin; its textures are next to it, in `Models/` |
 | `town.spawn` | `<x> <z> <half width x> <half width z>`: start point, and the walkable area around the origin |
 | `town.collision` | One building per line: point count, then `x z` pairs of its footprint outline |
 | `town.terrain` | `<cells x> <cells z> <min x> <min z> <cell size x> <cell size z>`, then one row of heights per grid line along +Z; each cell is two triangles split along its (min x, min z)–(max x, max z) diagonal |
