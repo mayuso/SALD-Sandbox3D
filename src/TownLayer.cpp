@@ -26,32 +26,50 @@ constexpr float kFogDensity = 0.0029f;
 
 TownLayer::TownLayer(const std::string &name)
     : Layer("TownLayer"),
-      m_Camera(glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f), -90.0f, 0.0f,
-               kWalkSpeed, 10.0f),
-      m_Material(0.15f, 8.0f),
       m_SunDirection(glm::normalize(glm::vec3(0.45f, -1.0f, 0.35f))) {
-  Sald::ShaderManager::NewShader("town", "Shaders/shader.vert",
-                                 "Shaders/shader.frag");
-  Sald::ShaderManager::NewShader("town_shadow",
-                                 "Shaders/directional_shadow_map.vert",
-                                 "Shaders/directional_shadow_map.frag");
-
-  m_Town.Load("Models/" + name + ".obj");
-  LoadSpawn("Models/" + name + ".spawn");
-  if (!m_Buildings.Load("Models/" + name + ".collision"))
+  Sald::AssetManager &assets = Sald::Application::GetInstance().GetAssets();
+  const std::string base = "Models/" + name;
+  const Sald::AssetHandle<Sald::Model> town =
+      assets.Load<Sald::Model>(base + ".obj");
+  LoadSpawn(assets.Resolve(base + ".spawn").string());
+  if (!m_Buildings.Load(assets.Resolve(base + ".collision").string()))
     SALD_WARN("No collision file for {0}; buildings can be walked through",
               name);
-  if (!m_Terrain.Load("Models/" + name + ".terrain"))
+  if (!m_Terrain.Load(assets.Resolve(base + ".terrain").string()))
     SALD_WARN("No terrain file for {0}; walking on flat ground", name);
 
-  m_Sun = Sald::DirectionalLight(kShadowMapSize, kShadowMapSize, 1.0f, 0.97f,
-                                 0.9f, 0.45f, 0.75f, m_SunDirection.x,
-                                 m_SunDirection.y, m_SunDirection.z);
+  // Sun only: no point or spot lights in the town
+  m_Scene.CreateEntity().Add<Sald::DirectionalLight>(
+      Sald::DirectionalLight{.Color = {1.0f, 0.97f, 0.9f},
+                             .AmbientIntensity = 0.45f,
+                             .DiffuseIntensity = 0.75f,
+                             .Direction = m_SunDirection});
 
-  m_Camera.SetGroundHeightFunction(
+  // The component keeps the model alive
+  Sald::Entity townEntity = m_Scene.CreateEntity();
+  townEntity.Add<Sald::Transform>();
+  townEntity.Add<Sald::MeshRenderer>(Sald::MeshRenderer{
+      .Model = town,
+      .Material = {.SpecularIntensity = 0.15f, .Shininess = 8.0f}});
+
+  Sald::SceneEnvironment &environment = m_Scene.GetEnvironment();
+  environment.Fog = {.Color = kSkyColor, .Density = kFogDensity};
+  environment.Shadows.DirectionalMapSize = kShadowMapSize;
+
+  // The sky is the clear colour (the fog fades to it)
+  Sald::Application::GetInstance().SetClearColor(glm::vec4(kSkyColor, 1.0f));
+
+  m_CameraEntity = m_Scene.CreateEntity();
+  Sald::Camera &camera = m_CameraEntity.Add<Sald::Camera>(
+      glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f), -90.0f, 0.0f);
+  Sald::CameraController &controller =
+      m_CameraEntity.Add<Sald::CameraController>(kWalkSpeed, 10.0f);
+  m_Scene.SetPrimaryCamera(m_CameraEntity);
+
+  controller.SetGroundHeightFunction(
       [this](float x, float z) { return m_Terrain.GetHeight(x, z); });
   // Keep the walker out of buildings and inside the generated area
-  m_Camera.SetCollisionFunction(
+  controller.SetCollisionFunction(
       [this](const glm::vec3 &, const glm::vec3 &to) {
         glm::vec2 ground =
             m_Buildings.Resolve(glm::vec2(to.x, to.z), kWalkerRadius);
@@ -59,16 +77,18 @@ TownLayer::TownLayer(const std::string &name)
         ground.y = std::clamp(ground.y, -m_HalfExtents.y, m_HalfExtents.y);
         return glm::vec3(ground.x, to.y, ground.y);
       });
-  m_Camera.SetEyeHeight(kEyeHeight);
-  m_Camera.SetRunMultiplier(kRunMultiplier);
-  m_Camera.SetMode(Sald::Camera::Mode::Walk);
+  camera.SetPerspective(60.0f, kNearPlane, kFarPlane);
+  controller.SetEyeHeight(kEyeHeight);
+  controller.SetRunMultiplier(kRunMultiplier);
+  // Walking puts the eye on the ground from the first update
+  controller.SetMode(Sald::CameraController::Mode::Walk);
   // The spawn point can sit on a wall (e.g. a path ending at a door)
   glm::vec2 spawn =
       m_Buildings.Resolve(glm::vec2(m_Spawn.x, m_Spawn.z), kWalkerRadius);
-  m_Camera.SetPosition(glm::vec3(spawn.x, 0.0f, spawn.y));
+  camera.SetPosition(glm::vec3(spawn.x, 0.0f, spawn.y));
   // Face the centre of the area, where the town is
   if (glm::length(spawn) > 0.01f)
-    m_Camera.SetRotation(glm::degrees(std::atan2(-spawn.y, -spawn.x)), 0.0f);
+    camera.SetRotation(glm::degrees(std::atan2(-spawn.y, -spawn.x)), 0.0f);
 
   SetCursorCaptured(true);
 }
@@ -87,17 +107,16 @@ void TownLayer::LoadSpawn(const std::string &path) {
 }
 
 void TownLayer::OnUpdate(Sald::Timestep timestep) {
-  m_Camera.OnUpdate(timestep);
-
-  glm::mat4 lightTransform = CalculateShadowTransform();
-  ShadowPass(lightTransform);
-  RenderPass(lightTransform);
-
-  m_ShadersValidated = true;
+  m_Scene.OnUpdate(timestep);
+  // The sun's shadows follow the player
+  const Sald::Camera &camera = m_CameraEntity.Get<Sald::Camera>();
+  m_Scene.GetEnvironment().Shadows.DirectionalTransform =
+      CalculateShadowTransform(camera.GetCameraPosition());
 }
 
-glm::mat4 TownLayer::CalculateShadowTransform() {
-  glm::vec3 player = m_Camera.GetCameraPosition();
+void TownLayer::OnRender() { m_Scene.OnRender(); }
+
+glm::mat4 TownLayer::CalculateShadowTransform(const glm::vec3 &player) const {
   // Move the shadow area in whole shadow-map texels so shadow edges do not
   // crawl while walking
   float texel = 2.0f * kShadowRange / (float)kShadowMapSize;
@@ -113,86 +132,20 @@ glm::mat4 TownLayer::CalculateShadowTransform() {
   return projection * view;
 }
 
-void TownLayer::ShadowPass(const glm::mat4 &lightTransform) {
-  Sald::Shader *shader = Sald::ShaderManager::GetShader("town_shadow");
-  shader->Bind();
-  m_Sun.GetShadowMap()->CreateFrameBuffer();
-
-  glm::mat4 transform = lightTransform;
-  shader->SetDirectionalLightTransform(&transform);
-  shader->SetMat4("model", glm::mat4(1.0f));
-  if (!m_ShadersValidated)
-    shader->Validate();
-  m_Town.Render();
-
-  m_Sun.GetShadowMap()->DeleteFrameBuffer();
-}
-
-void TownLayer::UpdateProjection() {
-  auto window = Sald::Application::GetInstance().GetWindow();
-  int width = (int)window->GetBufferWidth();
-  int height = (int)window->GetBufferHeight();
-  if (width == m_ViewportWidth && height == m_ViewportHeight)
-    return;
-  m_ViewportWidth = width;
-  m_ViewportHeight = height;
-  if (width > 0 && height > 0)
-    m_Projection = glm::perspective(glm::radians(60.0f),
-                                    (float)width / (float)height, kNearPlane,
-                                    kFarPlane);
-}
-
-void TownLayer::RenderPass(const glm::mat4 &lightTransform) {
-  UpdateProjection();
-  if (m_ViewportWidth <= 0 || m_ViewportHeight <= 0)
-    return;
-
-  Sald::RenderCommand::SetViewport(0, 0, m_ViewportWidth, m_ViewportHeight);
-  Sald::RenderCommand::SetClearColor(kSkyColor.r, kSkyColor.g, kSkyColor.b,
-                                     1.0f);
-  Sald::RenderCommand::Clear();
-
-  Sald::Shader *shader = Sald::ShaderManager::GetShader("town");
-  shader->Bind();
-
-  glm::vec3 eye = m_Camera.GetCameraPosition();
-  shader->SetMat4("projection", m_Projection);
-  shader->SetMat4("view", m_Camera.CalculateViewMatrix());
-  shader->SetFloat3("eyePosition", eye.x, eye.y, eye.z);
-  shader->SetMat4("model", glm::mat4(1.0f));
-  shader->SetMat4("normalMatrix", glm::mat4(1.0f));
-
-  shader->SetFloat3("fogColor", kSkyColor.r, kSkyColor.g, kSkyColor.b);
-  shader->SetFloat("fogDensity", kFogDensity);
-
-  // Sun only: no point or spot lights in the town
-  m_Sun.UseLight(shader);
-  shader->SetInt("pointLightCount", 0);
-  shader->SetInt("spotLightCount", 0);
-
-  glm::mat4 transform = lightTransform;
-  shader->SetDirectionalLightTransform(&transform);
-  // Texture units: 1 object texture, 2 sun shadow map
-  m_Sun.GetShadowMap()->Read(GL_TEXTURE2);
-  shader->SetTexture(1);
-  shader->SetDirectionalShadowMap(2);
-
-  m_Material.UseMaterial(shader);
-  if (!m_ShadersValidated)
-    shader->Validate();
-  m_Town.Render();
-}
-
 bool TownLayer::OnKeyPressed(Sald::KeyPressedEvent &event) {
   if (event.IsRepeat())
     return false;
 
   switch (event.GetKeyCode()) {
-  case Sald::Key::Tab:
-    m_Camera.SetMode(m_Camera.GetMode() == Sald::Camera::Mode::Walk
-                         ? Sald::Camera::Mode::Fly
-                         : Sald::Camera::Mode::Walk);
+  case Sald::Key::Tab: {
+    Sald::CameraController &controller =
+        m_CameraEntity.Get<Sald::CameraController>();
+    controller.SetMode(controller.GetMode() ==
+                               Sald::CameraController::Mode::Walk
+                           ? Sald::CameraController::Mode::Fly
+                           : Sald::CameraController::Mode::Walk);
     return true;
+  }
   case Sald::Key::Escape:
     SetCursorCaptured(!m_CursorCaptured);
     return true;
@@ -209,5 +162,5 @@ void TownLayer::OnEvent(Sald::Event &event) {
 void TownLayer::SetCursorCaptured(bool captured) {
   m_CursorCaptured = captured;
   Sald::Application::GetInstance().GetWindow()->SetCursorEnabled(!captured);
-  m_Camera.SetMouseLookEnabled(captured);
+  m_CameraEntity.Get<Sald::CameraController>().SetMouseLookEnabled(captured);
 }

@@ -9,60 +9,124 @@ namespace {
 constexpr GLfloat kBlackhawkDegreesPerSecond = 30.0f;
 // World Y of the demo floor mesh (drawn translated by -2 on Y)
 constexpr GLfloat kFloorHeight = -2.0f;
+
+// The blackhawk circles the origin: not a translate * rotate * scale
+glm::mat4 BlackhawkTransform(GLfloat angleDegrees) {
+  glm::mat4 model = glm::mat4(1.0f);
+  model = glm::rotate(model, glm::radians(-angleDegrees),
+                      glm::vec3(0.0f, 1.0f, 0.0f));
+  model = glm::translate(model, glm::vec3(-8.0f, 1.0f, 0.0f));
+  model = glm::rotate(model, glm::radians(-20.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+  model = glm::rotate(model, glm::radians(-90.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+  model = glm::scale(model, glm::vec3(0.4f, 0.4f, 0.4f));
+  return model;
+}
 } // namespace
 
-SandboxLayer::SandboxLayer()
-    : Layer("SandboxLayer"),
-      m_Camera(glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f),
-               -90.0f, 0.0f, 4.0f, 10.0f),
-      shinyMaterial(1.0f, 32.0f), dullMaterial(0.3f, 4.0f) {
-  CreateObjects();
-  CreateShaders();
-
-  // Walk on the floor by default: Tab toggles fly mode, Escape frees the cursor
-  m_Camera.SetGroundHeightFunction(
-      [](float, float) { return kFloorHeight; });
-  m_Camera.SetRunMultiplier(3.0f);
-  m_Camera.SetMode(Sald::Camera::Mode::Walk);
-  SetCursorCaptured(true);
-
-  Sald::TextureManager::NewTexture("brick", "Textures/brick.png");
-  Sald::TextureManager::NewTexture("dirt", "Textures/dirt.png");
-
-  blackhawk.Load("Models/uh60.obj");
-  xwing.Load("Models/x-wing.obj");
-
-  directionalLight = Sald::DirectionalLight(2048, 2048, 1.0f, 0.53f, 0.3f, 0.1f,
-                                            0.9f, -10.0f, -12.0f, 18.5f);
-
-  pointLights[0] =
-      Sald::PointLight(1024, 1024, 0.01f, 100.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f,
-                       1.0f, 2.0f, 0.0f, 0.3f, 0.2f, 0.1f, 0);
-  pointLightCount++;
-  pointLights[1] =
-      Sald::PointLight(1024, 1024, 0.01f, 100.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f,
-                       -4.0f, 3.0f, 0.0f, 0.3f, 0.2f, 0.1f, 1);
-  pointLightCount++;
-
-  spotLights[0] = Sald::SpotLight(1024, 1024, 0.01f, 100.0f, 1.0f, 1.0f, 1.0f,
-                                  0.0f, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f,
-                                  0.0f, 1.0f, 0.0f, 0.0f, 20.0f, 0);
-  spotLightCount++;
-
-  skybox = Sald::Skybox({"Textures/Skybox/cupertin-lake_rt.tga",
+SandboxLayer::SandboxLayer() : Layer("SandboxLayer") {
+  // Paths are under the asset root (the executable's folder). The scene's
+  // components share ownership of what they draw, so the layer keeps none.
+  Sald::AssetManager &assets = Sald::Application::GetInstance().GetAssets();
+  const std::vector<Sald::AssetHandle<Sald::Mesh>> meshes = CreateMeshes();
+  const Sald::AssetHandle<Sald::Texture> brick =
+      assets.Load<Sald::Texture>("Textures/brick.png");
+  const Sald::AssetHandle<Sald::Texture> dirt =
+      assets.Load<Sald::Texture>("Textures/dirt.png");
+  const Sald::AssetHandle<Sald::Model> blackhawk =
+      assets.Load<Sald::Model>("Models/uh60.obj");
+  const Sald::AssetHandle<Sald::Model> xwing =
+      assets.Load<Sald::Model>("Models/x-wing.obj");
+  m_Scene.GetEnvironment().Sky =
+      assets.LoadSkybox({"Textures/Skybox/cupertin-lake_rt.tga",
                          "Textures/Skybox/cupertin-lake_lf.tga",
                          "Textures/Skybox/cupertin-lake_up.tga",
                          "Textures/Skybox/cupertin-lake_dn.tga",
                          "Textures/Skybox/cupertin-lake_bk.tga",
                          "Textures/Skybox/cupertin-lake_ft.tga"});
+
+  // The models bring their own textures
+  const Sald::Material shinyMaterial{.SpecularIntensity = 1.0f,
+                                     .Shininess = 32.0f};
+  const Sald::Material shinyBrickMaterial{
+      .SpecularIntensity = 1.0f, .Shininess = 32.0f, .Texture = brick};
+  const Sald::Material shinyDirtMaterial{
+      .SpecularIntensity = 1.0f, .Shininess = 32.0f, .Texture = dirt};
+  const Sald::Material dullDirtMaterial{
+      .SpecularIntensity = 0.3f, .Shininess = 4.0f, .Texture = dirt};
+
+  // Walk on the floor by default: Tab toggles fly mode, Escape frees the cursor
+  m_CameraEntity = m_Scene.CreateEntity();
+  Sald::Camera &camera = m_CameraEntity.Add<Sald::Camera>(
+      glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f), -90.0f, 0.0f);
+  camera.SetPerspective(60.0f, 0.1f, 100.0f);
+  Sald::CameraController &controller =
+      m_CameraEntity.Add<Sald::CameraController>(4.0f, 10.0f);
+  controller.SetGroundHeightFunction(
+      [](float, float) { return kFloorHeight; });
+  controller.SetRunMultiplier(3.0f);
+  controller.SetMode(Sald::CameraController::Mode::Walk);
+  m_Scene.SetPrimaryCamera(m_CameraEntity);
+
+  // Lights are lit in creation order: sun, blue, green, then the torch
+  m_Scene.CreateEntity().Add<Sald::DirectionalLight>(
+      Sald::DirectionalLight{.Color = {1.0f, 0.53f, 0.3f},
+                             .AmbientIntensity = 0.1f,
+                             .DiffuseIntensity = 0.9f,
+                             .Direction = {-10.0f, -12.0f, 18.5f}});
+  m_Scene.CreateEntity().Add<Sald::PointLight>(
+      Sald::PointLight{.Color = {0.0f, 0.0f, 1.0f},
+                       .AmbientIntensity = 0.0f,
+                       .DiffuseIntensity = 1.0f,
+                       .Position = {1.0f, 2.0f, 0.0f},
+                       .Constant = 0.3f,
+                       .Linear = 0.2f,
+                       .Exponent = 0.1f});
+  m_Scene.CreateEntity().Add<Sald::PointLight>(
+      Sald::PointLight{.Color = {0.0f, 1.0f, 0.0f},
+                       .AmbientIntensity = 0.0f,
+                       .DiffuseIntensity = 1.0f,
+                       .Position = {-4.0f, 3.0f, 0.0f},
+                       .Constant = 0.3f,
+                       .Linear = 0.2f,
+                       .Exponent = 0.1f});
+
+  // Follows the camera (OnUpdate); L switches it on and off
+  m_TorchEntity = m_Scene.CreateEntity();
+  m_TorchEntity.Add<Sald::SpotLight>(
+      Sald::SpotLight{.Color = {1.0f, 1.0f, 1.0f},
+                      .AmbientIntensity = 0.0f,
+                      .DiffuseIntensity = 2.0f,
+                      .Constant = 1.0f,
+                      .Linear = 0.0f,
+                      .Exponent = 0.0f,
+                      .Direction = {0.0f, -1.0f, 0.0f},
+                      .EdgeDegrees = 20.0f});
+
+  // Drawn in creation order
+  auto addDrawable = [&](Sald::MeshRenderer renderer,
+                         Sald::Transform transform) {
+    Sald::Entity entity = m_Scene.CreateEntity();
+    entity.Add<Sald::Transform>(std::move(transform));
+    entity.Add<Sald::MeshRenderer>(std::move(renderer));
+    return entity;
+  };
+  addDrawable({.Mesh = meshes[0], .Material = shinyBrickMaterial},
+              {.Translation = {0.0f, 1.0f, -4.0f}});
+  addDrawable({.Mesh = meshes[0], .Material = dullDirtMaterial},
+              {.Translation = {-4.0f, 1.0f, -4.0f}});
+  m_BlackhawkEntity =
+      addDrawable({.Model = blackhawk, .Material = shinyMaterial},
+                  {.Matrix = BlackhawkTransform(blackhawkAngle)});
+  addDrawable({.Model = xwing, .Material = shinyMaterial},
+              {.Translation = {-7.0f, 1.0f, 10.0f},
+               .Scale = {0.006f, 0.006f, 0.006f}});
+  addDrawable({.Mesh = meshes[1], .Material = shinyDirtMaterial},
+              {.Translation = {0.0f, -2.0f, 0.0f}});
+
+  SetCursorCaptured(true);
 }
 
-SandboxLayer::~SandboxLayer() {
-  for (Sald::Mesh *mesh : meshList)
-    delete mesh;
-}
-
-void SandboxLayer::CreateObjects() {
+std::vector<Sald::AssetHandle<Sald::Mesh>> SandboxLayer::CreateMeshes() {
   unsigned int indices[] = {0, 3, 1, 1, 3, 2, 2, 3, 0, 0, 1, 2};
 
   GLfloat vertices[] = {
@@ -84,8 +148,9 @@ void SandboxLayer::CreateObjects() {
   CalcAverageNormals(indices, 12, vertices, 32, 8, 5);
 
   // [0] pyramid (drawn twice with different transforms), [1] floor
-  meshList.push_back(new Sald::Mesh(vertices, indices, 32, 12, true));
-  meshList.push_back(new Sald::Mesh(floorVertices, floorIndices, 32, 6, true));
+  return {Sald::AssetHandle<Sald::Mesh>::Create(vertices, indices, 32u, 12u, true),
+          Sald::AssetHandle<Sald::Mesh>::Create(floorVertices, floorIndices,
+                                                32u, 6u, true)};
 }
 
 void SandboxLayer::CalcAverageNormals(unsigned int *indices,
@@ -135,32 +200,28 @@ void SandboxLayer::CalcAverageNormals(unsigned int *indices,
   }
 }
 
-void SandboxLayer::CreateShaders() {
-  Sald::ShaderManager::NewShader("shader", "Shaders/shader.vert",
-                                 "Shaders/shader.frag");
-  Sald::ShaderManager::NewShader("light", "Shaders/directional_shadow_map.vert",
-                                 "Shaders/directional_shadow_map.frag");
-  Sald::ShaderManager::NewShader("shadowMap",
-                                 "Shaders/omni_directional_shadow_map.vert",
-                                 "Shaders/omni_directional_shadow_map.geom",
-                                 "Shaders/omni_directional_shadow_map.frag");
-}
-
 void SandboxLayer::OnUpdate(Sald::Timestep timestep) {
-  m_Camera.OnUpdate(timestep);
+  m_Scene.OnUpdate(timestep);
 
   blackhawkAngle = std::fmod(
       blackhawkAngle + kBlackhawkDegreesPerSecond * (float)timestep, 360.0f);
 
+  m_BlackhawkEntity.Get<Sald::Transform>().Matrix =
+      BlackhawkTransform(blackhawkAngle);
+
   // Keep the spot light attached to the camera before any pass uses it
-  glm::vec3 lowerLight = m_Camera.GetCameraPosition();
+  const Sald::Camera &camera = m_CameraEntity.Get<Sald::Camera>();
+  Sald::SpotLight &torch = m_TorchEntity.Get<Sald::SpotLight>();
+  glm::vec3 lowerLight = camera.GetCameraPosition();
   lowerLight.y -= 0.2f;
-  spotLights[0].Move(lowerLight, m_Camera.GetCameraDirection());
+  torch.Position = lowerLight;
+  torch.Direction = camera.GetCameraDirection();
+}
 
-  LightingPass();
-  RenderPass(m_Camera.CalculateViewMatrix());
+void SandboxLayer::OnRender() { m_Scene.OnRender(); }
 
-  m_ShadersValidated = true;
+bool SandboxLayer::IsTorchOn() const {
+  return m_TorchEntity.Get<Sald::SpotLight>().Enabled;
 }
 
 bool SandboxLayer::OnKeyPressed(Sald::KeyPressedEvent &event) {
@@ -169,14 +230,20 @@ bool SandboxLayer::OnKeyPressed(Sald::KeyPressedEvent &event) {
     return false;
 
   switch (event.GetKeyCode()) {
-  case Sald::Key::L:
-    spotLights[0].Toggle();
+  case Sald::Key::L: {
+    Sald::SpotLight &torch = m_TorchEntity.Get<Sald::SpotLight>();
+    torch.Enabled = !torch.Enabled;
     return true;
-  case Sald::Key::Tab:
-    m_Camera.SetMode(m_Camera.GetMode() == Sald::Camera::Mode::Walk
-                         ? Sald::Camera::Mode::Fly
-                         : Sald::Camera::Mode::Walk);
+  }
+  case Sald::Key::Tab: {
+    Sald::CameraController &controller =
+        m_CameraEntity.Get<Sald::CameraController>();
+    controller.SetMode(controller.GetMode() ==
+                               Sald::CameraController::Mode::Walk
+                           ? Sald::CameraController::Mode::Fly
+                           : Sald::CameraController::Mode::Walk);
     return true;
+  }
   case Sald::Key::Escape:
     SetCursorCaptured(!m_CursorCaptured);
     return true;
@@ -188,164 +255,10 @@ bool SandboxLayer::OnKeyPressed(Sald::KeyPressedEvent &event) {
 void SandboxLayer::SetCursorCaptured(bool captured) {
   m_CursorCaptured = captured;
   Sald::Application::GetInstance().GetWindow()->SetCursorEnabled(!captured);
-  m_Camera.SetMouseLookEnabled(captured);
+  m_CameraEntity.Get<Sald::CameraController>().SetMouseLookEnabled(captured);
 }
 
 void SandboxLayer::OnEvent(Sald::Event &event) {
   Sald::EventDispatcher dispatcher(event);
   dispatcher.Dispatch<Sald::KeyPressedEvent>(BIND_EVENT_FN(OnKeyPressed));
-}
-
-void SandboxLayer::LightingPass() {
-  DirectionalShadowMapPass(&directionalLight);
-  for (size_t i = 0; i < pointLightCount; i++) {
-    OmniShadowMapPass(&pointLights[i]);
-  }
-  for (size_t i = 0; i < spotLightCount; i++) {
-    OmniShadowMapPass(&spotLights[i]);
-  }
-}
-
-void SandboxLayer::DirectionalShadowMapPass(Sald::DirectionalLight *light) {
-  Sald::Shader *directionalShadowShader =
-      Sald::ShaderManager::GetShader("light");
-  directionalShadowShader->Bind();
-
-  light->GetShadowMap()->CreateFrameBuffer();
-
-  glm::mat4 calculatedLightTransform = light->CalculateLightTransform();
-  directionalShadowShader->SetDirectionalLightTransform(
-      &calculatedLightTransform);
-
-  if (!m_ShadersValidated)
-    directionalShadowShader->Validate();
-  RenderScene(directionalShadowShader, false);
-  light->GetShadowMap()->DeleteFrameBuffer();
-}
-
-void SandboxLayer::OmniShadowMapPass(Sald::PointLight *light) {
-  Sald::Shader *omniShadowShader = Sald::ShaderManager::GetShader("shadowMap");
-  omniShadowShader->Bind();
-  light->GetShadowMap()->CreateFrameBuffer();
-
-  glm::vec3 lightPosition = light->GetPosition();
-  omniShadowShader->SetFloat3("lightPos", lightPosition.x, lightPosition.y,
-                              lightPosition.z);
-  omniShadowShader->SetFloat("farPlane", light->GetFarPlane());
-
-  omniShadowShader->SetOmniLightMatrices(light->CalculateLightTransform());
-  if (!m_ShadersValidated)
-    omniShadowShader->Validate();
-  RenderScene(omniShadowShader, false);
-
-  light->GetShadowMap()->DeleteFrameBuffer();
-}
-
-void SandboxLayer::RenderPass(glm::mat4 viewMatrix) {
-  // The shadow passes leave the viewport at the shadow map size, so restore it
-  // to the current framebuffer size (which changes on resize / HiDPI)
-  auto window = Sald::Application::GetInstance().GetWindow();
-  int width = (int)window->GetBufferWidth();
-  int height = (int)window->GetBufferHeight();
-  if (width <= 0 || height <= 0)
-    return;
-  if (width != m_ViewportWidth || height != m_ViewportHeight) {
-    m_ViewportWidth = width;
-    m_ViewportHeight = height;
-    m_Projection = glm::perspective(glm::radians(60.0f),
-                                    (float)width / (float)height, 0.1f, 100.0f);
-  }
-
-  Sald::RenderCommand::SetViewport(0, 0, width, height);
-  Sald::RenderCommand::SetClearColor(0.1f, 0.1f, 0.1f, 1.0f);
-  Sald::RenderCommand::Clear();
-
-  skybox.DrawSkybox(viewMatrix, m_Projection);
-
-  Sald::Shader *shader = Sald::ShaderManager::GetShader("shader");
-  shader->Bind();
-
-  shader->SetMat4("projection", m_Projection);
-  shader->SetMat4("view", viewMatrix);
-  glm::vec3 eyePosition = m_Camera.GetCameraPosition();
-  shader->SetFloat3("eyePosition", eyePosition.x, eyePosition.y,
-                    eyePosition.z);
-
-  // Texture units: 0 skybox, 1 object texture, 2 directional shadow map,
-  // 3.. omni shadow maps (point lights first, then spot lights)
-  directionalLight.UseLight(shader);
-  for (unsigned int i = 0; i < pointLightCount; i++)
-    pointLights[i].UseLight(shader, pointLightCount, 3, 0);
-  for (unsigned int i = 0; i < spotLightCount; i++)
-    spotLights[i].UseLight(shader, spotLightCount, 3 + pointLightCount,
-                           pointLightCount);
-
-  glm::mat4 calculatedLightTransform =
-      directionalLight.CalculateLightTransform();
-  shader->SetDirectionalLightTransform(&calculatedLightTransform);
-
-  directionalLight.GetShadowMap()->Read(GL_TEXTURE2);
-
-  shader->SetTexture(1);
-  shader->SetDirectionalShadowMap(2);
-
-  if (!m_ShadersValidated)
-    shader->Validate();
-  RenderScene(shader, true);
-}
-
-void SandboxLayer::SetModelMatrix(Sald::Shader *shader, const glm::mat4 &model,
-                                  bool lightingPass) {
-  shader->SetMat4("model", model);
-  // Computed once per object here instead of per vertex in shader.vert
-  if (lightingPass)
-    shader->SetMat4("normalMatrix",
-                    glm::mat4(glm::transpose(glm::inverse(glm::mat3(model)))));
-}
-
-void SandboxLayer::RenderScene(Sald::Shader *currentShader,
-                               bool lightingPass) {
-  glm::mat4 model = glm::mat4(1.0f);
-  model = glm::translate(model, glm::vec3(0.0f, 1.0f, -4.0f));
-  SetModelMatrix(currentShader, model, lightingPass);
-  Sald::TextureManager::GetTexture("brick")->Use(1);
-  if (lightingPass)
-    shinyMaterial.UseMaterial(currentShader);
-  meshList[0]->RenderMesh();
-
-  model = glm::mat4(1.0f);
-  model = glm::translate(model, glm::vec3(-4.0f, 1.0f, -4.0f));
-  SetModelMatrix(currentShader, model, lightingPass);
-  Sald::TextureManager::GetTexture("dirt")->Use(1);
-  if (lightingPass)
-    dullMaterial.UseMaterial(currentShader);
-  meshList[0]->RenderMesh();
-
-  model = glm::mat4(1.0f);
-  model = glm::rotate(model, glm::radians(-blackhawkAngle),
-                      glm::vec3(0.0f, 1.0f, 0.0f));
-  model = glm::translate(model, glm::vec3(-8.0f, 1.0f, 0.0f));
-  model = glm::rotate(model, glm::radians(-20.0f), glm::vec3(0.0f, 0.0f, 1.0f));
-  model = glm::rotate(model, glm::radians(-90.0f), glm::vec3(1.0f, 0.0f, 0.0f));
-  model = glm::scale(model, glm::vec3(0.4f, 0.4f, 0.4f));
-  SetModelMatrix(currentShader, model, lightingPass);
-  if (lightingPass)
-    shinyMaterial.UseMaterial(currentShader);
-  blackhawk.Render();
-
-  model = glm::mat4(1.0f);
-  model = glm::translate(model, glm::vec3(-7.0f, 1.0f, 10.0f));
-  model = glm::scale(model, glm::vec3(0.006f, 0.006f, 0.006f));
-  SetModelMatrix(currentShader, model, lightingPass);
-  if (lightingPass)
-    shinyMaterial.UseMaterial(currentShader);
-  xwing.Render();
-
-  model = glm::mat4(1.0f);
-  model = glm::translate(model, glm::vec3(0.0f, -2.0f, 0.0f));
-  SetModelMatrix(currentShader, model, lightingPass);
-  Sald::TextureManager::GetTexture("dirt")->Use(1);
-  if (lightingPass)
-    shinyMaterial.UseMaterial(currentShader);
-  meshList[1]->RenderMesh();
 }
